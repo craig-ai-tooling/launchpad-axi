@@ -72,6 +72,10 @@ def consumers():
     return _req("GET", "/admin/consumers", token=_token())[1].get("consumers", [])
 
 
+def tokens():
+    return _req("GET", "/admin/tokens", token=_token())[1].get("tokens", [])
+
+
 def cid(name):
     """Resolve an active consumer id by display_name, or None."""
     for c in consumers():
@@ -133,7 +137,7 @@ def cmd_list(a):
     for c in consumers():
         print(" ", c["id"], c["display_name"], c["state"], c.get("tier", ""))
     print("# tokens")
-    for t in _req("GET", "/admin/tokens", token=_token())[1].get("tokens", []):
+    for t in tokens():
         print(" ", t["id"], t["label"], "revoked=%s" % t["revoked"], t["consumer"])
 
 
@@ -146,6 +150,55 @@ def cmd_retire(a):
     if not c:
         sys.exit("no active client: %s" % a.name)
     print(apply_op({"op": "delete_consumer", "consumer": c}))
+
+
+def cmd_rotate(a):
+    """Mint a fresh token for a client, then revoke every token it held before.
+
+    Order matters: the new token exists before any old one is revoked, so a failed
+    mint leaves the client with its old tokens intact rather than with none."""
+    c = cid(a.name)
+    if not c:
+        sys.exit("no active client: %s" % a.name)
+    old = [t["id"] for t in tokens() if t.get("consumer") == c and not t.get("revoked")]
+
+    f = {"op": "create_token", "consumer": c, "label": a.label}
+    if a.expires:
+        f["expires_at"] = a.expires
+
+    if a.dry_run:
+        sim = apply_op(f, confirmed=False)
+        print(json.dumps({"client": a.name, "client_id": c, "mint_simulation": sim,
+                          "would_revoke": old}, indent=2))
+        return
+
+    r = apply_op(f)
+    tok = r.get("token")
+    if not tok:
+        sys.exit("mint failed, nothing revoked: %s" % r)
+
+    revoked, failed = [], []
+    for tid in old:
+        try:
+            res = apply_op({"op": "revoke_token", "id": tid})
+        except Exception as e:  # keep going: the new token must still reach the caller
+            res = {"error": str(e)}
+        if res.get("applied"):
+            revoked.append(tid)
+        else:
+            failed.append({"id": tid, "error": res.get("error") or str(res)})
+
+    if a.json:
+        print(json.dumps({"client": a.name, "client_id": c, "token_id": r.get("id"),
+                          "label": a.label, "expires_at": r.get("expires_at", a.expires),
+                          "token": tok, "revoked": revoked, "revoke_failed": failed}, indent=2))
+    else:
+        print(tok)  # plaintext, shown once: store it now
+        print(toon("revoked", ["id"], [{"id": t} for t in revoked]), file=sys.stderr)
+        if failed:
+            print(toon("revoke_failed", ["id", "error"], failed), file=sys.stderr)
+    if failed:
+        sys.exit(1)  # new token is live, but some old ones still work
 
 
 def cmd_whoami(a):
@@ -359,6 +412,14 @@ def build_parser():
     x = sub.add_parser("retire", help="soft-delete a client by name")
     x.add_argument("name")
     x.set_defaults(f=cmd_retire)
+
+    x = sub.add_parser("rotate", help="mint a new token for a client, then revoke its old ones")
+    x.add_argument("name")
+    x.add_argument("label", nargs="?", default="key")
+    x.add_argument("--expires", help="RFC3339 expiry for the new token")
+    x.add_argument("--dry-run", action="store_true", help="simulate the mint and list what would be revoked")
+    x.add_argument("--json", action="store_true", help="emit the new token and revoked ids as JSON")
+    x.set_defaults(f=cmd_rotate)
 
     x = sub.add_parser("batch", help="CSV in -> CSV out with a token per row")
     x.add_argument("infile")
