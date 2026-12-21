@@ -86,6 +86,14 @@ launchpad-axi rotate acme-prod ci-key    # mint a new token, then revoke the old
 launchpad-axi retire acme-prod           # soft-delete a client (state -> retired)
 ```
 
+`mint` and `provision` take `--json` to print one object with the client id, token
+id, label, expiry and the plaintext token, so a script can capture all of them:
+
+```sh
+launchpad-axi provision acme-prod ci-key --json
+# {"client": "acme-prod", "client_id": "...", "created": true, "token_id": "...", ...}
+```
+
 Any write can be previewed with `--dry-run`, which returns the launchpad's own
 simulation (blast radius, risk tier) without mutating anything.
 

@@ -96,40 +96,76 @@ def cmd_login(a):
     print("ok  role=%s  expires=%s" % (b.get("role"), b.get("expires_at")))
 
 
-def cmd_add(a):
-    if cid(a.name):
-        print("exists:", cid(a.name))
-        return
-    r = apply_op({"op": "create_consumer", "display_name": a.name}, confirmed=not a.dry_run)
-    if a.dry_run:
-        print(json.dumps(r, indent=2))
-        return
-    if r.get("applied"):
-        print("created:", cid(a.name), "(%s)" % a.name)
-    else:
+def _ensure_client(name, dry_run=False):
+    """Return (client_id, created, dry_run_sim). An existing active client is reused."""
+    existing = cid(name)
+    if existing:
+        return existing, False, None
+    r = apply_op({"op": "create_consumer", "display_name": name}, confirmed=not dry_run)
+    if dry_run:
+        return None, False, r
+    if not r.get("applied"):
         sys.exit("failed: %s" % r)
+    # create_consumer answers only {"applied": true}; the id has to be looked up by name.
+    return cid(name), True, None
+
+
+def _mint(cid_, label, expires, dry_run=False):
+    """Mint one token. Returns the apply response; exits if a real mint returns no token."""
+    f = {"op": "create_token", "consumer": cid_, "label": label}
+    if expires:
+        f["expires_at"] = expires
+    r = apply_op(f, confirmed=not dry_run)
+    if not dry_run and not r.get("token"):
+        sys.exit("failed: %s" % r)
+    return r
+
+
+def _token_record(name, cid_, label, expires, res, created=None):
+    """The --json shape for a minted token. The plaintext token is in it: shown once."""
+    rec = {"client": name, "client_id": cid_}
+    if created is not None:
+        rec["created"] = created
+    rec.update({"token_id": res.get("id"), "label": label,
+                "expires_at": res.get("expires_at", expires), "token": res["token"]})
+    return rec
+
+
+def cmd_add(a):
+    existing = cid(a.name)
+    if existing:
+        print("exists:", existing)
+        return
+    cid_, _created, sim = _ensure_client(a.name, dry_run=a.dry_run)
+    if a.dry_run:
+        print(json.dumps(sim, indent=2))
+        return
+    print("created:", cid_, "(%s)" % a.name)
 
 
 def cmd_mint(a):
     cid_ = cid(a.name)
     if not cid_:
         sys.exit("no such client: %s" % a.name)
-    f = {"op": "create_token", "consumer": cid_, "label": a.label}
-    if a.expires:
-        f["expires_at"] = a.expires
-    r = apply_op(f, confirmed=not a.dry_run)
+    r = _mint(cid_, a.label, a.expires, dry_run=a.dry_run)
     if a.dry_run:
         print(json.dumps(r, indent=2))
         return
-    tok = r.get("token")
-    if not tok:
-        sys.exit("failed: %s" % r)
-    print(tok)  # plaintext — shown once, store it now
+    if getattr(a, "json", False):
+        print(json.dumps(_token_record(a.name, cid_, a.label, a.expires, r), indent=2))
+        return
+    print(r["token"])  # plaintext — shown once, store it now
 
 
 def cmd_provision(a):
-    cmd_add(argparse.Namespace(name=a.name, dry_run=False))
-    cmd_mint(argparse.Namespace(name=a.name, label=a.label, expires=a.expires, dry_run=False))
+    if not getattr(a, "json", False):
+        cmd_add(argparse.Namespace(name=a.name, dry_run=False))
+        cmd_mint(argparse.Namespace(name=a.name, label=a.label, expires=a.expires, dry_run=False))
+        return
+    # --json: one object on stdout, nothing else, so a caller can parse it whole.
+    cid_, created, _sim = _ensure_client(a.name)
+    r = _mint(cid_, a.label, a.expires)
+    print(json.dumps(_token_record(a.name, cid_, a.label, a.expires, r, created=created), indent=2))
 
 
 def cmd_list(a):
@@ -397,12 +433,14 @@ def build_parser():
     x.add_argument("label", nargs="?", default="key")
     x.add_argument("--expires", help="RFC3339 expiry, e.g. 2026-12-31T00:00:00Z")
     x.add_argument("--dry-run", action="store_true")
+    x.add_argument("--json", action="store_true", help="emit client id, token id and token as JSON")
     x.set_defaults(f=cmd_mint)
 
     x = sub.add_parser("provision", help="add-client + mint in one step")
     x.add_argument("name")
     x.add_argument("label", nargs="?", default="key")
     x.add_argument("--expires")
+    x.add_argument("--json", action="store_true", help="emit client id, token id and token as JSON")
     x.set_defaults(f=cmd_provision)
 
     x = sub.add_parser("revoke", help="revoke a token by id")
