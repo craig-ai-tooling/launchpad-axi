@@ -82,11 +82,16 @@ launchpad-axi provision acme-prod ci-key # add-client + mint in one step
 
 launchpad-axi list                       # clients + tokens
 launchpad-axi revoke tok_9ec941d3        # revoke a token by id
+launchpad-axi rotate acme-prod ci-key    # mint a new token, then revoke the old ones
 launchpad-axi retire acme-prod           # soft-delete a client (state -> retired)
 ```
 
 Any write can be previewed with `--dry-run`, which returns the launchpad's own
 simulation (blast radius, risk tier) without mutating anything.
+
+`rotate` mints first and revokes second, so a failed mint leaves the old tokens
+working. If any revoke fails it still prints the new token, lists the failures on
+stderr and exits 1. `--json` prints the new token with the revoked ids.
 
 ### Batch: a token per CSV row
 
